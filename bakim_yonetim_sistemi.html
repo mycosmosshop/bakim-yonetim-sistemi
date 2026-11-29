@@ -2972,9 +2972,26 @@ function _lsYaz(k, v){
     return false;
   }
 }
+// Büyük veri önbelleği (db) IndexedDB'de: localStorage tüm ERP modülleriyle ortak (~10 MB) ve Edge'de
+// diğer modüller (COA, tedarikçi listesi) yüzünden dolu; db oraya sığmıyordu. IndexedDB'nin kotası
+// yüzlerce MB. Yazılamazsa eski yol (_lsYaz) denenir. Sıra: aynı bağlantıdaki yazma işlemleri sırayla biter.
+const _idb = (()=>{
+  let p=null;
+  const ac=()=>p||(p=new Promise((ok,red)=>{ const r=indexedDB.open('cmms_onbellek',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('kv'); r.onsuccess=()=>ok(r.result); r.onerror=()=>red(r.error); }));
+  const is=(mod,f)=>ac().then(d=>new Promise((ok,red)=>{ const t=d.transaction('kv',mod); const q=f(t.objectStore('kv'));
+    t.oncomplete=()=>ok(q&&q.result); t.onerror=()=>red(t.error); t.onabort=()=>red(t.error); }));
+  return { oku:k=>is('readonly',o=>o.get(k)), yaz:(k,v)=>is('readwrite',o=>o.put(v,k)), sil:k=>is('readwrite',o=>o.delete(k)) };
+})();
+function _dbOnbellekYaz(){
+  const v=JSON.stringify(db);
+  _idb.yaz(STORAGE_KEY, v)
+    .then(()=>{ try{ localStorage.removeItem(STORAGE_KEY); }catch(_){} })   // ortak alandaki eski kopyayı boşalt
+    .catch(()=>_lsYaz(STORAGE_KEY, v));
+}
 function save(){
   if(!canWrite()){ toast('Görüntüleme modundasınız — değişiklik kaydedilmedi.','warning'); return; }
-  _lsYaz(STORAGE_KEY, JSON.stringify(db)); try{ logActivity(); }catch(e){} scheduleCloudSync();
+  _dbOnbellekYaz(); try{ logActivity(); }catch(e){} scheduleCloudSync();
   _bakimAnlikPlanla();   // otomatik WhatsApp hatirlatmasi icin sunucudaki kopyayi tazele
 }
 function saveKpiStore(){
@@ -3043,8 +3060,10 @@ function ensureDbShape(){
   if(!db.manualActions) db.manualActions=[];
 }
 
-function load(){
-  const s = localStorage.getItem(STORAGE_KEY);
+async function load(){
+  let s = null;
+  try{ s = await _idb.oku(STORAGE_KEY); }catch(e){}
+  if(!s) s = localStorage.getItem(STORAGE_KEY);
   if(s){ try{ db = JSON.parse(s); }catch(e){ loadSample(); } }
   else { loadSample(); }
   ensureDbShape();
@@ -15512,7 +15531,7 @@ function importData(inp){
 }
 function resetToSample(e){ e&&e.preventDefault();
   if(confirm('Tüm veriler silinip örnek veriye dönülsün mü?')){
-    localStorage.removeItem(STORAGE_KEY); loadSample(); updateSelects(); nav('dashboard'); toast('Örnek veriye dönüldü');
+    localStorage.removeItem(STORAGE_KEY); _idb.sil(STORAGE_KEY).catch(()=>{}); loadSample(); updateSelects(); nav('dashboard'); toast('Örnek veriye dönüldü');
   }
 }
 
@@ -15566,9 +15585,9 @@ async function cloudPull(){
   if(!sb) return null;
   try{
     const { data, error } = await sb.from('shared_data').select('data').eq('id', 1).maybeSingle();
-    if(error){ console.warn('cloudPull', error); return null; }
+    if(error){ console.warn('cloudPull', error); return false; }
     return data ? data.data : null;
-  }catch(e){ console.warn('cloudPull', e); return null; }
+  }catch(e){ console.warn('cloudPull', e); return false; }   // false = OKUNAMADI (null = bulut gerçekten boş)
 }
 
 async function cloudPush(){
@@ -15753,7 +15772,7 @@ function applyRemoteData(d){
   }
   ensureDbShape();
   _lastSnapshot = _snapshot(); // uzak değişiklik bizim değil → loglama
-  _lsYaz(STORAGE_KEY, JSON.stringify(db));
+  _dbOnbellekYaz();
   _lsYaz(STORAGE_KPI_KEY, JSON.stringify(kpiConfig));
   const sec = document.querySelector('.section.active')?.id || 'dashboard';
   try{ updateSelects(); }catch(e){}
@@ -16049,6 +16068,15 @@ async function _onLoggedIn(user){
     return;
   }
   const cloud = await cloudPull();
+  if(cloud === false){
+    // Bulut OKUNAMADI (ağ/sunucu hatası). Eskiden bu "boş bulut" sayılıyor, yerel (önbellek kota yüzünden
+    // silinmişse ÖRNEK) veri buluta yazılıp gerçek kayıtları eziyordu. Şimdi: yereldeki gösterilir, buluta yazılmaz.
+    await load();
+    cloudReady = false;
+    hideAuthOverlay(); hidePendingOverlay(); bootAppUI(); setSyncStatus('error');
+    toast('Buluta ulaşılamadı — son kayıtlı veri gösteriliyor, değişiklikler kaydedilmez. Sayfayı yenileyin.','danger');
+    return;
+  }
   if(cloud && cloud.db){
     // Buluttaki veri ana kaynak
     db = cloud.db;
@@ -16065,12 +16093,12 @@ async function _onLoggedIn(user){
       loadVardiya();
     }
     ensureDbShape();
-    _lsYaz(STORAGE_KEY, JSON.stringify(db));
+    _dbOnbellekYaz();
     _lsYaz(STORAGE_KPI_KEY, JSON.stringify(kpiConfig));
     cloudReady = true;
   } else {
     // İlk giriş / boş bulut → yereldeki (veya örnek) veriyi yükle ve buluta taşı
-    load();
+    await load();
     cloudReady = true;
     await cloudPush();
   }
@@ -16290,7 +16318,7 @@ document.addEventListener('DOMContentLoaded', async ()=>{
   applyTheme(localStorage.getItem(STORAGE_THEME_KEY) || 'dark', false, false);
   if(!initSupabase()){
     // Supabase yüklenemedi → yalnızca yerel (çevrimdışı) mod
-    load(); bootAppUI(); setSyncStatus('offline');
+    await load(); bootAppUI(); setSyncStatus('offline');
     return;
   }
   // Şifre sıfırlama linkinden mi gelindi?
