@@ -3514,7 +3514,9 @@ function _mttfSaat(m, fails){
   const ilk = (fails||[]).filter(f=>f.startTime)
     .sort((a,b)=>new Date(a.startTime)-new Date(b.startTime))[0];
   if(!ilk) return null;
-  const d = (new Date(ilk.startTime)-kur)/3600000;
+  // Vardiya tanımlıysa ÇALIŞMA saatine çevrilir (MTBF ile aynı birim). Önce
+  // takvim saatiydi: Hendek (9,5 sa × 6 gün) MTTF 800 sa, MTBF 282 sa çıkıyordu.
+  const d = (new Date(ilk.startTime)-kur)/3600000 * _vardiyaCarpan(m.location);
   return d<0 ? null : +d.toFixed(0);
 }
 
@@ -3670,7 +3672,9 @@ function calcFleetKPIs(forLoc){
     mttf:         cntMttf>0 ? +(sumMttf/cntMttf).toFixed(0) : null,
     mttfDisi:     mttfDisi,
     mttfSayi:     cntMttf,
-    availability: hasData ? +(sumAvail/n).toFixed(1)     : null,
+    // Duruş varken ortalama %100'e yuvarlanmasın (makine kartındaki kuralın aynısı):
+    // Hendek'te 9 makineden biri 0,5 sa durdu, ortalama 99,99 → "%100" görünüyordu.
+    availability: hasData ? +(sumAvail/n < 100 ? Math.min(99.9, Math.floor(sumAvail/n*10)/10) : 100).toFixed(1) : null,
     pmr:          hasData && _lm.length>0 ? +pmrVal.toFixed(1)       : null,
     unplanned:    hasData && _lm.length>0 ? +unplannedVal.toFixed(1) : null,
     pmc:          hasData && pmcVal!==null ? +pmcVal.toFixed(1)       : null,
