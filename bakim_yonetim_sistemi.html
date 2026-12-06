@@ -15678,7 +15678,7 @@ try{
 // Hesap kurali degistiginde metrikler yeniden yazilsin diye surum.
 // MTBF/MTTR makine-basi ortalamadan HAVUZ hesabina gecti (2026-09-16):
 // arizasiz makinelerin calisma saati de paydaya giriyor.
-const HESAP_SURUMU = '2026-09-16-havuz-pasifDonemi-detayListe';
+const HESAP_SURUMU = '2026-12-06-mttfVardiya-lokasyonBaslangic';
 
 // Acilista bir kez: veri degismese de metrikleri tazele. Ayni surum ve
 // ayni gun icinde tekrar yazmaz.
@@ -15701,10 +15701,20 @@ async function syncCmmsMetrics(){
     const _sR = _dashRange, _sA = _dashRangeActive;
     const rows = [];
     for(const loc of locs){
+      // Lokasyonun ilk kaydından (arıza/bakım) ÖNCEKİ aylar ölçülmemiştir: boş
+      // yazılır. Önce %100 kullanılabilirlik yazılıyordu (Hendek Kasım 2026'da
+      // kuruldu, 2025 Ocak'tan beri her ay %100 görünüyordu); eski satırlar da
+      // boşla ezilir.
+      let _lokBas = null;
+      try{ _lokBas = _tesisBaslangic(_kpiMakineleri(loc)); }catch(e){}
       for(const yr of years){
         for(let mo=0; mo<12; mo++){
           const from = new Date(yr, mo, 1);
           const to   = new Date(yr, mo+1, 0, 23, 59, 59, 999);
+          if(!_lokBas || to < _lokBas){
+            rows.push({ location: loc, year: yr, month: mo+1, mtbf: null, mttr: null, availability: null, pmr: null, pmc: null, unplanned: null, mttf: null, cost: null, updated_at: new Date().toISOString() });
+            continue;
+          }
           _dashRange = { from, to }; _dashRangeActive = true;
           let k = null;
           try{ k = calcFleetKPIs(loc); }catch(e){}
